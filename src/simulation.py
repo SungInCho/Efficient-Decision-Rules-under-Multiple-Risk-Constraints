@@ -801,35 +801,43 @@ def three_map(args, out):
 
 
 def draw_three_map(out):
-    """fig_three_map from three_map.csv: gain over the best drop-one-risk score, with the borders between the regions
-    of one, two and three positive prices drawn along the cell edges (solid: border of the three-price region)."""
+    """fig_three_map from three_map.csv: gain over the best drop-one-risk score. Lines follow the cell edges between
+    cells whose positive prices differ (solid: border of the cells where all three prices are positive), and each
+    region of at least MIN_LABEL cells is labeled with the risks whose prices are positive."""
     import pandas as pd
     d = pd.read_csv(out / "three_map.csv")
     r = np.sort(d.r_sev.unique())
     m = len(r)
     gain = d.pivot(index="r_sev", columns="r_late", values="gain_vs_drop").to_numpy()
-    n_pos = d.pivot(index="r_sev", columns="r_late", values="n_pos").to_numpy()
+    d = d.assign(pattern=[(a > 0) * 1 + (b > 0) * 2 + (c > 0) * 4
+                          for a, b, c in zip(d.lambda_cov, d.lambda_sev, d.lambda_late)])
+    pat = d.pivot(index="r_sev", columns="r_late", values="pattern").to_numpy()
+    names = {1: "coverage\nonly", 2: "severity\nonly", 4: "late\nonly", 3: "coverage\n+ severity",
+             5: "coverage\n+ late", 6: "severity\n+ late", 7: "all three"}
     edges = np.geomspace(r[0] / np.sqrt(r[1] / r[0]), r[-1] * np.sqrt(r[1] / r[0]), m + 1)
     fig, ax = plt.subplots(figsize=(4.2, 3.3))
     im = ax.pcolormesh(edges, edges, np.clip(gain, 0, None), cmap="Blues", vmin=0)
-    for i in range(m):                            # borders between cells with different numbers of positive prices
+    for i in range(m):                            # borders between cells with different positive prices
         for j in range(m):
             for di, dj in ((0, 1), (1, 0)):
                 i2, j2 = i + di, j + dj
-                if i2 < m and j2 < m and n_pos[i, j] != n_pos[i2, j2]:
-                    solid = 3 in (n_pos[i, j], n_pos[i2, j2])
+                if i2 < m and j2 < m and pat[i, j] != pat[i2, j2]:
+                    solid = 7 in (pat[i, j], pat[i2, j2])
                     xs = [edges[j + 1]] * 2 if dj else [edges[j], edges[j + 1]]
                     ys = [edges[i], edges[i + 1]] if dj else [edges[i + 1]] * 2
                     ax.plot(xs, ys, color=INK, lw=1.1 if solid else 0.7, ls="-" if solid else "--")
-    for kpos in (1, 2, 3):                        # label each region at its cell farthest from the other regions
-        cells_k = np.argwhere(n_pos == kpos)
-        other = np.argwhere(n_pos != kpos)
-        if len(cells_k) and len(other):
-            dist = np.min(np.abs(cells_k[:, None, :] - other[None, :, :]).sum(axis=2), axis=1)
-            i, j = cells_k[np.argmax(dist)]
-            x, ha = (edges[-1] / 1.04, "right") if j == m - 1 else ((edges[0] * 1.04, "left") if j == 0 else (r[j], "center"))
-            ax.text(x, r[i], f"{kpos} positive", ha=ha, va="center", fontsize=7,
-                    color="white" if gain[i, j] > 0.6 * np.nanmax(gain) else INK)
+    MIN_LABEL = 4                                 # smaller regions are described in the caption
+    for k in np.unique(pat):                      # label each region at its cell farthest from the other regions
+        cells_k = np.argwhere(pat == k)
+        other = np.argwhere(pat != k)
+        if len(cells_k) < MIN_LABEL or not len(other):
+            continue
+        dist = np.min(np.abs(cells_k[:, None, :] - other[None, :, :]).sum(axis=2), axis=1)
+        i, j = cells_k[np.argmax(dist)]
+        x, ha = (edges[-1] / 1.04, "right") if j == m - 1 else ((edges[0] * 1.04, "left") if j == 0 else (r[j], "center"))
+        y, va = (edges[-1] / 1.04, "top") if i == m - 1 else ((edges[0] * 1.04, "bottom") if i == 0 else (r[i], "center"))
+        ax.text(x, y, names[int(k)], ha=ha, va=va, fontsize=6.5, linespacing=1.1,
+                color="white" if gain[i, j] > 0.6 * np.nanmax(gain) else INK)
     cb = fig.colorbar(im, ax=ax, fraction=0.05, pad=0.03)
     cb.ax.tick_params(labelsize=7, colors=INK)
     cb.set_label("gain over the best drop-one-risk score (pp)", fontsize=7.5, color=INK)
@@ -844,8 +852,8 @@ def draw_three_map(out):
     ax.set_yticklabels([f"{t:g}" for t in ticks])
     ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
     ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
-    ax.set_xlabel(r"$\alpha_{\mathrm{late}} / S_{\mathrm{late}}$", fontsize=8.5, color=INK)
-    ax.set_ylabel(r"$\alpha_{\mathrm{sev}} / S_{\mathrm{sev}}$", fontsize=8.5, color=INK)
+    ax.set_xlabel(r"$\alpha_{\mathrm{late}} / S^{p}_{\mathrm{late}}$", fontsize=8.5, color=INK)
+    ax.set_ylabel(r"$\alpha_{\mathrm{sev}} / S^{p}_{\mathrm{sev}}$", fontsize=8.5, color=INK)
     ax.tick_params(colors=INK, labelsize=7)
     fig.tight_layout()
     fig.savefig(out / "fig_three_map.png", dpi=300)
@@ -1083,6 +1091,15 @@ def three_labels(args, out):
         print(s[s.rule == "plugin"].set_index("m")[["diff", "se_diff"]].round(2).T.to_string())
     print("(CRC bounds the mean risk over repetitions)")
 
+    draw_three_labels(out, cells)
+    print(f"\nSaved three_labels_runs.csv, three_labels_summary.csv and fig_three_labels.png to {out}  "
+          f"[{time.time() - t0:.0f}s]")
+
+
+def draw_three_labels(out, cells):
+    """fig_three_labels from three_labels_summary.csv. cells: list of (alpha_sev / S_sev, alpha_late / S_late)."""
+    import pandas as pd
+    summ = pd.read_csv(out / "three_labels_summary.csv")
     fig, axes = plt.subplots(1, len(cells), figsize=(6.5, 2.7), sharey=True, squeeze=False)
     for ax, (ci, (r2, r3)) in zip(axes[0], enumerate(cells)):
         s = summ[summ.cell == ci]
@@ -1091,8 +1108,8 @@ def three_labels(args, out):
             v = s[s.rule == rule].sort_values("m")
             ax.plot(v.m, v.share, color=col, marker="o", ms=3, lw=1.3, label=lab)
         ax.set_xscale("log")
-        ax.set_xlabel(f"labeled cases m\n({'ab'[ci]}) " + r"$\alpha_{\mathrm{sev}}$" + f" = {r2:g} $S_{{\\mathrm{{sev}}}}$, "
-                      + r"$\alpha_{\mathrm{late}}$" + f" = {r3:g} $S_{{\\mathrm{{late}}}}$", fontsize=8, color=INK, linespacing=1.7)
+        ax.set_xlabel(f"labeled cases m\n({'ab'[ci]}) " + r"$\alpha_{\mathrm{sev}}$" + f" = {r2:g} " + r"$S^{p}_{\mathrm{sev}}$" + ", "
+                      + r"$\alpha_{\mathrm{late}}$" + f" = {r3:g} " + r"$S^{p}_{\mathrm{late}}$", fontsize=8, color=INK, linespacing=1.7)
         for s_ in ("top", "right"):
             ax.spines[s_].set_visible(False)
         ax.tick_params(colors=INK, labelsize=7)
@@ -1100,8 +1117,6 @@ def three_labels(args, out):
     axes[0, 0].legend(fontsize=7, frameon=False)
     fig.tight_layout()
     fig.savefig(out / "fig_three_labels.png", dpi=300)
-    print(f"\nSaved three_labels_runs.csv, three_labels_summary.csv and fig_three_labels.png to {out}  "
-          f"[{time.time() - t0:.0f}s]")
 
 
 def three(args):
@@ -1115,6 +1130,8 @@ def three(args):
         three_cal(args, out)
     if "labels" in args.parts:
         three_labels(args, out)
+    if "labelsfig" in args.parts:
+        draw_three_labels(out, [tuple(float(v) for v in c.split(",")) for c in args.label_cells])
 
 
 # ---------------------------------------------------------------- value of better estimates (two risks)
@@ -1246,8 +1263,8 @@ def cli():
     e.add_argument("--bisect", type=int, default=30, help="bisection steps for theta* where both prices are positive")
 
     t = sub.add_parser("three", help="three risks")
-    t.add_argument("--parts", nargs="+", default=["map", "cal"], choices=["map", "mapfig", "cal", "labels"],
-                   help="mapfig redraws fig_three_map.png from three_map.csv")
+    t.add_argument("--parts", nargs="+", default=["map", "cal"], choices=["map", "mapfig", "cal", "labels", "labelsfig"],
+                   help="mapfig redraws fig_three_map.png from three_map.csv, labelsfig redraws fig_three_labels.png from three_labels_summary.csv")
     t.add_argument("--n", type=int, default=200_000, help="cases for the map")
     t.add_argument("--grid", type=int, default=12, help="levels per axis of the map")
     t.add_argument("--lo", type=float, default=0.15, help="smallest level, as a multiple of S_sev and S_late")
